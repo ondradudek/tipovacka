@@ -1,0 +1,7 @@
+name = "tipovacka-push-worker"
+main = "src/index.ts"
+compatibility_date = "2024-11-27"
+
+[triggers]
+# Volitelný cron každých 15 minut pro vyvolání sendDeadlineReminders v Apps Scriptu
+crons = ["*/15 * * * *"]
