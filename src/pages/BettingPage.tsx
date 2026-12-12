@@ -18,7 +18,11 @@ import {
 } from '../components';
 import {
   clearDraftsForMatches,
+  DEFAULT_ROUND_VISIBILITY_DAYS,
   formatLocalDateTime,
+  getNextUpcomingHiddenMatchday,
+  getVisibilityUnlockDateIso,
+  getVisibleMatchdays,
   loadPredictionDrafts,
   resolveTeamName,
   savePredictionDrafts,
@@ -35,6 +39,8 @@ interface BettingPageProps {
     matchdayId: string,
     entries: Array<{ match_id: string; pred_home_goals: number; pred_away_goals: number }>
   ) => Promise<{ ok: boolean; error?: string }>;
+  onOpenAdmin?: () => void;
+  onQuickSync?: () => Promise<{ ok: boolean; message: string }>;
 }
 
 export const BettingPage: React.FC<BettingPageProps> = ({
@@ -43,6 +49,8 @@ export const BettingPage: React.FC<BettingPageProps> = ({
   selectedLeagueId,
   onSelectLeague,
   onSavePredictions,
+  onOpenAdmin,
+  onQuickSync,
 }) => {
   const [filterMode, setFilterMode] = useState<MatchdayFilterMode>('regular');
   const [selectedMatchdayId, setSelectedMatchdayId] = useState<string>('');
@@ -51,6 +59,8 @@ export const BettingPage: React.FC<BettingPageProps> = ({
   );
   const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isQuickSyncing, setIsQuickSyncing] = useState(false);
+  const [quickSyncNotice, setQuickSyncNotice] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
@@ -63,19 +73,46 @@ export const BettingPage: React.FC<BettingPageProps> = ({
     setSaveFeedback(null);
   }, [currentPlayer.player_id]);
 
+  const visibleMatchdays = useMemo(() => {
+    return getVisibleMatchdays(db.Matchdays, selectedLeagueId, nowMs);
+  }, [db.Matchdays, selectedLeagueId, nowMs]);
+
+  const nextHiddenMatchday = useMemo(() => {
+    return getNextUpcomingHiddenMatchday(db.Matchdays, selectedLeagueId, nowMs);
+  }, [db.Matchdays, selectedLeagueId, nowMs]);
+
   const leagueMatchdays = useMemo(() => {
-    return db.Matchdays.filter((md) => {
-      if (md.league_id !== selectedLeagueId) return false;
-      if (filterMode === 'regular') return md.matchday_type === 'regular';
-      return md.matchday_type === 'postponed' || md.matchday_type === 'special';
-    }).sort((a, b) => new Date(b.first_kickoff_at).getTime() - new Date(a.first_kickoff_at).getTime());
-  }, [db.Matchdays, selectedLeagueId, filterMode]);
+    return visibleMatchdays
+      .filter((md) => {
+        if (filterMode === 'regular') {
+          if (md.matchday_type !== 'regular') return false;
+        } else if (md.matchday_type !== 'postponed' && md.matchday_type !== 'special') {
+          return false;
+        }
+        // V Tipování nezobrazujeme prázdná historická dohraná kola z období před startem soutěže
+        if (md.status === 'scored') {
+          return db.Round_Summary.some((rs) => rs.matchday_id === md.matchday_id);
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        // Otevřená kola řadíme od nejbližšího výkopu, uzavřená/vyhodnocená od nejnovějšího
+        if (a.status === 'open' && b.status !== 'open') return -1;
+        if (a.status !== 'open' && b.status === 'open') return 1;
+        if (a.status === 'open' && b.status === 'open') {
+          return new Date(a.first_kickoff_at).getTime() - new Date(b.first_kickoff_at).getTime();
+        }
+        return new Date(b.first_kickoff_at).getTime() - new Date(a.first_kickoff_at).getTime();
+      });
+  }, [visibleMatchdays, db.Round_Summary, filterMode]);
 
   useEffect(() => {
     const stillValid = leagueMatchdays.some((m) => m.matchday_id === selectedMatchdayId);
     if (!stillValid) {
-      const preferredOpen = leagueMatchdays.find((m) => m.status === 'open');
-      setSelectedMatchdayId(preferredOpen?.matchday_id ?? leagueMatchdays[0]?.matchday_id ?? '');
+      const openRounds = leagueMatchdays
+        .filter((m) => m.status === 'open')
+        .sort((a, b) => new Date(a.deadline_at).getTime() - new Date(b.deadline_at).getTime());
+      setSelectedMatchdayId(openRounds[0]?.matchday_id ?? leagueMatchdays[0]?.matchday_id ?? '');
     }
   }, [leagueMatchdays, selectedMatchdayId]);
 
@@ -209,10 +246,10 @@ export const BettingPage: React.FC<BettingPageProps> = ({
     }
   };
 
-  const otherLeagueCount = db.Matchdays.filter(
+  const otherLeagueCount = visibleMatchdays.filter(
     (md) =>
-      md.league_id === selectedLeagueId &&
-      (md.matchday_type === 'postponed' || md.matchday_type === 'special')
+      (md.matchday_type === 'postponed' || md.matchday_type === 'special') &&
+      (md.status !== 'scored' || db.Round_Summary.some((rs) => rs.matchday_id === md.matchday_id))
   ).length;
 
   return (
@@ -288,17 +325,64 @@ export const BettingPage: React.FC<BettingPageProps> = ({
           })}
         </div>
       ) : (
-        <div className="rounded-2xl border border-[#30363D] bg-[#161B22] p-6 text-center">
+        <div className="rounded-2xl border border-[#30363D] bg-[#161B22] p-6 text-center space-y-3">
           <p className="text-sm font-medium text-slate-300">
-            V této kategorii zatím nejsou žádná kola pro vybranou ligu.
+            {nextHiddenMatchday && filterMode === 'regular'
+              ? `Nejbližší kolo (${nextHiddenMatchday.code}) má výkop ${formatLocalDateTime(
+                  nextHiddenMatchday.first_kickoff_at
+                )} a automaticky se odemkne ${DEFAULT_ROUND_VISIBILITY_DAYS} dní před výkopem (od ${formatLocalDateTime(
+                  getVisibilityUnlockDateIso(nextHiddenMatchday.first_kickoff_at)
+                )}).`
+              : db.Matchdays.some((md) => md.league_id === selectedLeagueId)
+                ? 'V této kategorii zatím nejsou žádná otevřená kola.'
+                : 'Pro tuto ligu zatím nejsou načtena žádná kola ani zápasy.'}
           </p>
-          <button
-            type="button"
-            onClick={() => setFilterMode(filterMode === 'regular' ? 'other' : 'regular')}
-            className="mt-3 rounded-xl border border-[#00F2FE]/40 bg-[#00F2FE]/10 px-4 py-2 text-xs font-bold text-[#00F2FE]"
-          >
-            Přepnout na {filterMode === 'regular' ? 'Odložená & Speciální' : 'Běžná kola'}
-          </button>
+          {quickSyncNotice && (
+            <div className="rounded-xl border border-[#00F2FE]/35 bg-[#00F2FE]/10 px-3 py-2 text-xs font-semibold text-[#00F2FE]">
+              {quickSyncNotice}
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {!db.Matchdays.some((md) => md.league_id === selectedLeagueId) &&
+            currentPlayer.role === 'admin' &&
+            onQuickSync ? (
+              <>
+                <button
+                  type="button"
+                  disabled={isQuickSyncing}
+                  onClick={async () => {
+                    setIsQuickSyncing(true);
+                    try {
+                      const res = await onQuickSync();
+                      setQuickSyncNotice(res.message);
+                    } finally {
+                      setIsQuickSyncing(false);
+                    }
+                  }}
+                  className="rounded-xl bg-[#00E676] px-4 py-2 text-xs font-extrabold text-[#0B0E14] disabled:opacity-60"
+                >
+                  {isQuickSyncing ? 'Synchronizuji API...' : 'Načíst zápasy z football-data.org'}
+                </button>
+                {onOpenAdmin && (
+                  <button
+                    type="button"
+                    onClick={onOpenAdmin}
+                    className="rounded-xl border border-[#30363D] bg-[#0B0E14] px-4 py-2 text-xs font-bold text-slate-200"
+                  >
+                    Otevřít Admin
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setFilterMode(filterMode === 'regular' ? 'other' : 'regular')}
+                className="rounded-xl border border-[#00F2FE]/40 bg-[#00F2FE]/10 px-4 py-2 text-xs font-bold text-[#00F2FE]"
+              >
+                Přepnout na {filterMode === 'regular' ? 'Odložená & Speciální' : 'Běžná kola'}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -580,6 +664,17 @@ export const BettingPage: React.FC<BettingPageProps> = ({
             )}
           </section>
         </>
+      )}
+      {nextHiddenMatchday && (
+        <div className="rounded-xl border border-[#30363D] bg-[#161B22]/70 px-3.5 py-2.5 text-xs text-slate-400">
+          Další kolo v rozpisu: <strong className="text-slate-200">{nextHiddenMatchday.code}</strong>{' '}
+          (výkop {formatLocalDateTime(nextHiddenMatchday.first_kickoff_at)}) · zobrazí se{' '}
+          {DEFAULT_ROUND_VISIBILITY_DAYS} dní před výkopem od{' '}
+          <span className="text-[#00F2FE]">
+            {formatLocalDateTime(getVisibilityUnlockDateIso(nextHiddenMatchday.first_kickoff_at))}
+          </span>
+          .
+        </div>
       )}
     </div>
   );

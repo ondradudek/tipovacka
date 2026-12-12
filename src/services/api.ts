@@ -52,6 +52,12 @@ export interface GenericApiResponse {
   player_id?: string;
   reminders_sent?: number;
   synced_at?: string;
+  leagues_synced?: number;
+  created_matchdays?: number;
+  created_matches?: number;
+  updated_matches?: number;
+  skipped_historical_matchdays?: number;
+  warnings?: string[];
   [key: string]: unknown;
 }
 
@@ -191,6 +197,22 @@ export async function adminUpdateMatchdayLive(
     session_token: sessionToken,
     matchday_id: matchdayId,
     ...patch,
+  });
+}
+
+export async function adminCreateMatchLive(
+  baseUrl: string,
+  sessionToken: string,
+  input: {
+    matchday_id: string;
+    home_team: string;
+    away_team: string;
+    kickoff_at: string;
+  }
+): Promise<GenericApiResponse> {
+  return postGasPlainJson<GenericApiResponse>(baseUrl, 'admin/match/create', {
+    session_token: sessionToken,
+    ...input,
   });
 }
 

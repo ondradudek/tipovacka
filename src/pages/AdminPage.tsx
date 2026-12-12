@@ -15,6 +15,9 @@ import {
 } from 'lucide-react';
 import {
   formatLocalDateFull,
+  formatLocalDateTime,
+  getVisibilityUnlockDateIso,
+  isMatchdayVisibleToPlayer,
   isoUtcToLocalInputValue,
   localInputValueToIsoUtc,
   resolveTeamName,
@@ -55,6 +58,12 @@ interface AdminPageProps {
     matchdayId: string,
     patch: { deadline_at?: string; status?: MatchdayStatus; matchday_type?: MatchdayType }
   ) => void;
+  onCreateMatch?: (input: {
+    matchday_id: string;
+    home_team: string;
+    away_team: string;
+    kickoff_at: string;
+  }) => Promise<void>;
   onOverrideMatch: (
     matchId: string,
     patch: {
@@ -71,7 +80,7 @@ interface AdminPageProps {
   apiMode: 'mock' | 'live';
   liveApiUrl: string;
   onChangeApiConfig: (mode: 'mock' | 'live', liveApiUrl: string) => void;
-  onSyncExternalSchedule?: () => Promise<void>;
+  onSyncExternalSchedule?: () => Promise<{ ok: boolean; message: string }>;
   onTriggerRemindersPreview?: () => string;
 }
 
@@ -85,6 +94,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({
   onToggleLeagueStatus,
   onCreateMatchday,
   onUpdateMatchday,
+  onCreateMatch,
   onOverrideMatch,
   onGenerateInvite,
   onCreatePlayer,
@@ -113,12 +123,27 @@ export const AdminPage: React.FC<AdminPageProps> = ({
     isoUtcToLocalInputValue(new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString())
   );
 
-  // Editace deadline
+  // Editace deadline a filtr kol v adminu
   const [deadlineDrafts, setDeadlineDrafts] = useState<Record<string, string>>({});
+  const [adminMatchdayFilter, setAdminMatchdayFilter] = useState<'active' | 'all' | 'scored'>('active');
 
-  // Override zápasů
+  // Override zápasů + manuální přidání zápasu
   const [selectedMatchdayForOverride, setSelectedMatchdayForOverride] = useState<string>(
     db.Matchdays[0]?.matchday_id ?? ''
+  );
+  React.useEffect(() => {
+    if (
+      db.Matchdays.length > 0 &&
+      !db.Matchdays.some((m) => m.matchday_id === selectedMatchdayForOverride)
+    ) {
+      setSelectedMatchdayForOverride(db.Matchdays[0].matchday_id);
+    }
+  }, [db.Matchdays, selectedMatchdayForOverride]);
+
+  const [newHomeTeam, setNewHomeTeam] = useState('');
+  const [newAwayTeam, setNewAwayTeam] = useState('');
+  const [newMatchKickoff, setNewMatchKickoff] = useState(() =>
+    isoUtcToLocalInputValue(new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString())
   );
   const [matchEdits, setMatchEdits] = useState<
     Record<
@@ -251,8 +276,14 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               onClick={async () => {
                 setIsSyncRunning(true);
                 try {
-                  await onSyncExternalSchedule();
-                  notify('Synchronizace rozpisu a živých stavů (football-data.org) dokončena.');
+                  const res = await onSyncExternalSchedule();
+                  notify(res.message);
+                } catch (err) {
+                  notify(
+                    err instanceof Error
+                      ? `Chyba synchronizace: ${err.message}`
+                      : 'Chyba synchronizace API.'
+                  );
                 } finally {
                   setIsSyncRunning(false);
                 }
@@ -507,11 +538,55 @@ export const AdminPage: React.FC<AdminPageProps> = ({
             </div>
           </form>
 
-          {/* Kola a editace deadline_at */}
-          {db.Matchdays.map((md) => {
+          {/* Filtr a seznam kol sezóny */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <span className="text-xs font-bold text-slate-300">
+              Kola sezóny ({db.Matchdays.length})
+            </span>
+            <div className="flex gap-1 rounded-xl border border-[#30363D] bg-[#161B22] p-1 text-xs">
+              {[
+                { id: 'active' as const, label: 'Otevřená & zamčená' },
+                { id: 'all' as const, label: 'Celá sezóna' },
+                { id: 'scored' as const, label: 'Dohraná' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setAdminMatchdayFilter(opt.id)}
+                  className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+                    adminMatchdayFilter === opt.id
+                      ? 'bg-[#00F2FE] text-[#0B0E14]'
+                      : 'text-slate-300 hover:bg-[#1C222B]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {db.Matchdays.filter((md) => {
+            if (adminMatchdayFilter === 'active') return md.status !== 'scored';
+            if (adminMatchdayFilter === 'scored') return md.status === 'scored';
+            return true;
+          })
+            .sort((a, b) => {
+              if (a.status !== 'scored' && b.status === 'scored') return -1;
+              if (a.status === 'scored' && b.status !== 'scored') return 1;
+              if (a.status !== 'scored') {
+                return (
+                  new Date(a.first_kickoff_at).getTime() - new Date(b.first_kickoff_at).getTime()
+                );
+              }
+              return (
+                new Date(b.first_kickoff_at).getTime() - new Date(a.first_kickoff_at).getTime()
+              );
+            })
+            .map((md) => {
             const league = db.Leagues.find((l) => l.league_id === md.league_id);
             const draftInput =
               deadlineDrafts[md.matchday_id] ?? isoUtcToLocalInputValue(md.deadline_at);
+            const playerVisible = isMatchdayVisibleToPlayer(md);
 
             return (
               <div
@@ -526,6 +601,11 @@ export const AdminPage: React.FC<AdminPageProps> = ({
                     <span className="text-sm font-extrabold text-white">{md.code}</span>
                     <MatchdayTypeBadge type={md.matchday_type} />
                     <MatchdayStatusBadge status={md.status} />
+                    {!playerVisible && (
+                      <span className="rounded-md border border-slate-600 bg-[#0B0E14] px-2 py-0.5 text-[10px] font-semibold text-slate-400">
+                        Hráčům skryto · od {formatLocalDateTime(getVisibilityUnlockDateIso(md.first_kickoff_at))}
+                      </span>
+                    )}
                   </div>
                   <span className="text-[11px] text-slate-400">
                     Výkop: {formatLocalDateFull(md.first_kickoff_at)}
@@ -594,6 +674,55 @@ export const AdminPage: React.FC<AdminPageProps> = ({
               })}
             </select>
           </div>
+
+          {onCreateMatch && selectedMatchdayForOverride && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newHomeTeam.trim() || !newAwayTeam.trim()) return;
+                await onCreateMatch({
+                  matchday_id: selectedMatchdayForOverride,
+                  home_team: newHomeTeam.trim(),
+                  away_team: newAwayTeam.trim(),
+                  kickoff_at: localInputValueToIsoUtc(newMatchKickoff),
+                });
+                notify(`Přidán zápas ${newHomeTeam.trim()} vs ${newAwayTeam.trim()}.`);
+                setNewHomeTeam('');
+                setNewAwayTeam('');
+              }}
+              className="rounded-2xl border border-[#30363D] bg-[#161B22] p-3.5 space-y-2.5"
+            >
+              <div className="text-xs font-bold text-white">Přidat zápas ručně do vybraného kola</div>
+              <div className="grid gap-2 sm:grid-cols-4">
+                <input
+                  type="text"
+                  value={newHomeTeam}
+                  onChange={(e) => setNewHomeTeam(e.target.value)}
+                  placeholder="Domácí tým"
+                  className="min-h-[40px] rounded-xl border border-[#30363D] bg-[#0B0E14] px-3 text-xs text-white"
+                />
+                <input
+                  type="text"
+                  value={newAwayTeam}
+                  onChange={(e) => setNewAwayTeam(e.target.value)}
+                  placeholder="Hostující tým"
+                  className="min-h-[40px] rounded-xl border border-[#30363D] bg-[#0B0E14] px-3 text-xs text-white"
+                />
+                <input
+                  type="datetime-local"
+                  value={newMatchKickoff}
+                  onChange={(e) => setNewMatchKickoff(e.target.value)}
+                  className="min-h-[40px] rounded-xl border border-[#30363D] bg-[#0B0E14] px-2 text-xs text-white"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[40px] rounded-xl bg-[#00F2FE] px-3 text-xs font-extrabold text-[#0B0E14]"
+                >
+                  + Přidat zápas
+                </button>
+              </div>
+            </form>
+          )}
 
           {overrideMatches.map((match) => {
             const edit = matchEdits[match.match_id] ?? {

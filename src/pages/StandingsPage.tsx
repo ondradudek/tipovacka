@@ -27,12 +27,16 @@ export const StandingsPage: React.FC<StandingsPageProps> = ({
   }, [db.Scoring_Config, selectedLeagueId]);
 
   const scoredMatchdays = useMemo(() => {
+    const summarizedMatchdayIds = new Set(db.Round_Summary.map((rs) => rs.matchday_id));
     return db.Matchdays.filter(
-      (md) => md.league_id === selectedLeagueId && md.status === 'scored'
+      (md) =>
+        md.league_id === selectedLeagueId &&
+        md.status === 'scored' &&
+        summarizedMatchdayIds.has(md.matchday_id)
     ).sort(
       (a, b) => new Date(b.first_kickoff_at).getTime() - new Date(a.first_kickoff_at).getTime()
     );
-  }, [db.Matchdays, selectedLeagueId]);
+  }, [db.Matchdays, db.Round_Summary, selectedLeagueId]);
 
   const latestScoredMatchday = scoredMatchdays[0] ?? null;
 

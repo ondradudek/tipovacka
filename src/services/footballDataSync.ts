@@ -175,6 +175,12 @@ export function syncFootballDataMatches(params: {
       const firstKickoffIso = new Date(firstKickoffMs).toISOString();
       const deadlineIso = computeDefaultDeadlineUtc(firstKickoffIso, 90);
       const deadlineMs = new Date(deadlineIso).getTime();
+      const activeInGroup = group.filter(
+        (g) => mapFootballDataStatus(g.status) !== 'postponed'
+      );
+      const allAlreadyFinished =
+        activeInGroup.length > 0 &&
+        activeInGroup.every((g) => mapFootballDataStatus(g.status) === 'finished');
 
       const newMd: Matchdays = {
         matchday_id: `md_${params.league.league_id}_${code.replace(/\s+/g, '_').toLowerCase()}`,
@@ -183,7 +189,11 @@ export function syncFootballDataMatches(params: {
         matchday_type: 'regular',
         first_kickoff_at: firstKickoffIso,
         deadline_at: deadlineIso,
-        status: nowMs < deadlineMs ? 'open' : 'locked',
+        status: allAlreadyFinished
+          ? 'scored'
+          : nowMs < deadlineMs
+            ? 'open'
+            : 'locked',
         last_synced_at: nowIso,
       };
       nextMatchdays.push(newMd);

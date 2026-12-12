@@ -480,10 +480,38 @@ function buildStatePayload_(authPlayer) {
   }
 
   // Přísné serverové utajení cizích tipů před uzávěrkou
+  // + postupné zobrazování budoucích kol hráčům (výchozí okno: 7 dní před výkopem)
+  var visibilityDays = Number(
+    PropertiesService.getScriptProperties().getProperty('ROUND_VISIBILITY_DAYS') || 7
+  );
+  var visibilityCutoffMs = nowMs + visibilityDays * 24 * 60 * 60 * 1000;
+
+  var visibleMatchdays = [];
+  var visibleMatchdayIdMap = {};
+  for (var vm = 0; vm < matchdays.length; vm++) {
+    var candidateMd = matchdays[vm];
+    var isWithinWindow =
+      candidateMd.status !== 'open' ||
+      new Date(candidateMd.first_kickoff_at).getTime() <= visibilityCutoffMs;
+
+    if (authPlayer.role === 'admin' || isWithinWindow) {
+      visibleMatchdays.push(candidateMd);
+      visibleMatchdayIdMap[candidateMd.matchday_id] = true;
+    }
+  }
+
+  var visibleMatches = [];
+  for (var mIdx = 0; mIdx < matches.length; mIdx++) {
+    if (visibleMatchdayIdMap[matches[mIdx].matchday_id]) {
+      visibleMatches.push(matches[mIdx]);
+    }
+  }
+
   var visiblePredictions = [];
   for (var k = 0; k < allPredictions.length; k++) {
     var pred = allPredictions[k];
     var mdId = matchToMatchdayId[pred.match_id];
+    if (!visibleMatchdayIdMap[mdId]) continue;
     var md = matchdayById[mdId];
     var isBeforeDeadline =
       md && md.status === 'open' && nowMs < new Date(md.deadline_at).getTime();
@@ -504,13 +532,14 @@ function buildStatePayload_(authPlayer) {
     ok: true,
     authenticated: true,
     server_utc: new Date(nowMs).toISOString(),
+    visibility_days: visibilityDays,
     current_player: authPlayer,
     database: {
       Players: players,
       Leagues: leagues,
       League_Players: leaguePlayers,
-      Matchdays: matchdays,
-      Matches: matches,
+      Matchdays: visibleMatchdays,
+      Matches: visibleMatches,
       Predictions: visiblePredictions,
       Scoring_Config: scoringConfig,
       Round_Summary: roundSummary,
@@ -763,6 +792,29 @@ function handleAdminRoute_(route, adminPlayer, body) {
     return { ok: false, status: 404, error: 'Kolo nenalezeno.' };
   }
 
+  if (route === 'admin/match/create') {
+    var curMatches = readTable_('Matches');
+    var kickIso = new Date(String(body.kickoff_at)).toISOString();
+    var createdMatch = {
+      match_id: 'm_man_' + Date.now().toString(36),
+      matchday_id: String(body.matchday_id),
+      external_match_id: null,
+      kickoff_at: kickIso,
+      home_team: String(body.home_team || 'Domácí'),
+      away_team: String(body.away_team || 'Hosté'),
+      home_goals: null,
+      away_goals: null,
+      home_external_team_id: null,
+      away_external_team_id: null,
+      match_state: 'scheduled',
+      manual_override: true,
+    };
+    curMatches.push(createdMatch);
+    writeTableBatch_('Matches', curMatches);
+    logAudit_(adminPlayer.player_id, 'CREATE_MATCH', 'Matches', createdMatch.match_id, {}, createdMatch);
+    return { ok: true, match: createdMatch };
+  }
+
   if (route === 'admin/match/override') {
     var matches = readTable_('Matches');
     for (var j = 0; j < matches.length; j++) {
@@ -880,9 +932,8 @@ function handleAdminRoute_(route, adminPlayer, body) {
   }
 
   if (route === 'admin/sync') {
-    syncDailySchedules();
-    pollLiveMatches();
-    return { ok: true, synced_at: new Date().toISOString() };
+    var syncResult = syncCompetitions_(false);
+    return syncResult;
   }
 
   if (route === 'admin/reminders') {
@@ -1069,25 +1120,36 @@ function mapFootballDataState_(apiStatus) {
 }
 
 function syncDailySchedules() {
-  syncCompetitions_(false);
+  return syncCompetitions_(false);
 }
 
 function pollLiveMatches() {
-  syncCompetitions_(true);
+  return syncCompetitions_(true);
 }
 
 function syncCompetitions_(onlyActiveMatchdays) {
   var apiKey = PropertiesService.getScriptProperties().getProperty('FOOTBALL_DATA_API_KEY');
   if (!apiKey) {
     Logger.log('FOOTBALL_DATA_API_KEY není nastaven v Script Properties.');
-    return;
+    return {
+      ok: false,
+      error: 'Chybí Script Property FOOTBALL_DATA_API_KEY v Google Apps Scriptu.',
+    };
   }
+  apiKey = String(apiKey).trim();
 
   var leagues = readTable_('Leagues');
   var matchdays = readTable_('Matchdays');
   var matches = readTable_('Matches');
   var aliases = readTable_('Team_Aliases');
   var nowIso = new Date().toISOString();
+
+  var createdMatchdays = 0;
+  var createdMatches = 0;
+  var updatedMatches = 0;
+  var skippedHistoricalMatchdays = 0;
+  var apiErrors = [];
+  var leaguesSynced = 0;
 
   for (var i = 0; i < leagues.length; i++) {
     var league = leagues[i];
@@ -1110,10 +1172,20 @@ function syncCompetitions_(onlyActiveMatchdays) {
       muteHttpExceptions: true,
     });
     if (res.getResponseCode() !== 200) {
-      Logger.log('Chyba football-data.org (' + res.getResponseCode() + '): ' + res.getContentText());
+      var errMsg =
+        league.name +
+        ' (' +
+        league.external_league_id +
+        '): HTTP ' +
+        res.getResponseCode() +
+        ' ' +
+        res.getContentText().slice(0, 180);
+      Logger.log('Chyba football-data.org: ' + errMsg);
+      apiErrors.push(errMsg);
       continue;
     }
 
+    leaguesSynced++;
     var json = JSON.parse(res.getContentText());
     var apiMatches = json.matches || [];
     var grouped = {};
@@ -1138,27 +1210,39 @@ function syncCompetitions_(onlyActiveMatchdays) {
       }
 
       if (!md) {
-        var allAlreadyFinished = group.every(function (x) {
-          return mapFootballDataState_(x.status) === 'finished';
+        var activeInGroup = group.filter(function (x) {
+          return mapFootballDataState_(x.status) !== 'postponed';
         });
-        // Při prvním syncu neimportujeme historická již dohraná kola z minulých měsíců
-        if (allAlreadyFinished) continue;
+        var allAlreadyFinished =
+          activeInGroup.length > 0 &&
+          activeInGroup.every(function (x) {
+            return mapFootballDataState_(x.status) === 'finished';
+          });
 
         var kickoffs = group.map(function (x) {
           return new Date(x.utcDate).getTime();
         });
         var firstKickMs = Math.min.apply(null, kickoffs);
+        var deadlineMs = firstKickMs - 90 * 60 * 1000;
+        var initialStatus = allAlreadyFinished
+          ? 'scored'
+          : deadlineMs > Date.now()
+            ? 'open'
+            : 'locked';
+
+        // Načítáme celou sezónu (včetně již dohraných kol jako 'scored' bez zpětných penalizací)
         md = {
           matchday_id: 'md_' + league.league_id + '_' + Date.now().toString(36) + '_' + c,
           league_id: league.league_id,
           code: roundCode,
           matchday_type: 'regular',
           first_kickoff_at: new Date(firstKickMs).toISOString(),
-          deadline_at: new Date(firstKickMs - 90 * 60 * 1000).toISOString(),
-          status: firstKickMs - 90 * 60 * 1000 > Date.now() ? 'open' : 'locked',
+          deadline_at: new Date(deadlineMs).toISOString(),
+          status: initialStatus,
           last_synced_at: nowIso,
         };
         matchdays.push(md);
+        createdMatchdays++;
       } else {
         md.last_synced_at = nowIso;
         if (md.status === 'open' && Date.now() >= new Date(md.deadline_at).getTime()) {
@@ -1171,8 +1255,10 @@ function syncCompetitions_(onlyActiveMatchdays) {
         var extMatchId = String(item.id);
         var homeExtId = item.homeTeam && item.homeTeam.id ? String(item.homeTeam.id) : null;
         var awayExtId = item.awayTeam && item.awayTeam.id ? String(item.awayTeam.id) : null;
-        var homeName = resolveOrRegisterAlias_(homeExtId, item.homeTeam.name, aliases);
-        var awayName = resolveOrRegisterAlias_(awayExtId, item.awayTeam.name, aliases);
+        var rawHomeName = (item.homeTeam && item.homeTeam.name) || 'TBD';
+        var rawAwayName = (item.awayTeam && item.awayTeam.name) || 'TBD';
+        var homeName = resolveOrRegisterAlias_(homeExtId, rawHomeName, aliases);
+        var awayName = resolveOrRegisterAlias_(awayExtId, rawAwayName, aliases);
         var nextState = mapFootballDataState_(item.status);
         var fullTime = item.score && item.score.fullTime ? item.score.fullTime : {};
 
@@ -1195,6 +1281,7 @@ function syncCompetitions_(onlyActiveMatchdays) {
           existingMatch.home_goals = fullTime.home !== undefined ? fullTime.home : null;
           existingMatch.away_goals = fullTime.away !== undefined ? fullTime.away : null;
           existingMatch.match_state = nextState;
+          updatedMatches++;
         } else {
           matches.push({
             match_id: 'm_' + extMatchId,
@@ -1210,6 +1297,7 @@ function syncCompetitions_(onlyActiveMatchdays) {
             match_state: nextState,
             manual_override: false,
           });
+          createdMatches++;
         }
       }
     }
@@ -1249,6 +1337,21 @@ function syncCompetitions_(onlyActiveMatchdays) {
   for (var ns = 0; ns < newlyScoredIds.length; ns++) {
     recomputeRoundSummaryForMatchday_(newlyScoredIds[ns]);
   }
+
+  if (apiErrors.length > 0 && leaguesSynced === 0) {
+    return { ok: false, error: apiErrors.join(' | '), synced_at: nowIso };
+  }
+
+  return {
+    ok: true,
+    synced_at: nowIso,
+    leagues_synced: leaguesSynced,
+    created_matchdays: createdMatchdays,
+    created_matches: createdMatches,
+    updated_matches: updatedMatches,
+    skipped_historical_matchdays: skippedHistoricalMatchdays,
+    warnings: apiErrors,
+  };
 }
 
 function resolveOrRegisterAlias_(externalId, apiName, aliases) {

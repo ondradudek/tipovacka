@@ -9,3 +9,4 @@ export * from './api';
 export * from './footballDataSync';
 export * from './reminders';
 export * from './pushClient';
+export * from './visibility';

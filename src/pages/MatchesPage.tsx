@@ -9,9 +9,13 @@ import {
 } from '../components';
 import {
   calculateMatchPointsBreakdown,
+  DEFAULT_ROUND_VISIBILITY_DAYS,
   DEFAULT_SCORING_CONFIG,
   formatLocalDateTime,
   formatPointsBreakdownText,
+  getNextUpcomingHiddenMatchday,
+  getVisibilityUnlockDateIso,
+  getVisibleMatchdays,
   resolveTeamName,
 } from '../services';
 import type { Players, TipovackaDatabase } from '../types';
@@ -30,9 +34,20 @@ export const MatchesPage: React.FC<MatchesPageProps> = ({
   onSelectLeague,
 }) => {
   const leagueMatchdays = useMemo(() => {
-    return db.Matchdays.filter((m) => m.league_id === selectedLeagueId).sort(
-      (a, b) => new Date(b.first_kickoff_at).getTime() - new Date(a.first_kickoff_at).getTime()
-    );
+    const visible = getVisibleMatchdays(db.Matchdays, selectedLeagueId);
+    return visible.sort((a, b) => {
+      const rank = (s: string) => (s === 'locked' ? 0 : s === 'open' ? 1 : 2);
+      const rDiff = rank(a.status) - rank(b.status);
+      if (rDiff !== 0) return rDiff;
+      if (a.status === 'open') {
+        return new Date(a.first_kickoff_at).getTime() - new Date(b.first_kickoff_at).getTime();
+      }
+      return new Date(b.first_kickoff_at).getTime() - new Date(a.first_kickoff_at).getTime();
+    });
+  }, [db.Matchdays, selectedLeagueId]);
+
+  const nextHiddenMatchday = useMemo(() => {
+    return getNextUpcomingHiddenMatchday(db.Matchdays, selectedLeagueId);
   }, [db.Matchdays, selectedLeagueId]);
 
   const [selectedMatchdayId, setSelectedMatchdayId] = useState<string>('');
@@ -41,15 +56,17 @@ export const MatchesPage: React.FC<MatchesPageProps> = ({
   useEffect(() => {
     const valid = leagueMatchdays.some((m) => m.matchday_id === selectedMatchdayId);
     if (!valid) {
-      // Upřednostníme uzamčené kolo s LIVE zápasy, poté vyhodnocené, poté otevřené
+      // Upřednostníme uzamčené kolo s LIVE zápasy, poté locked, poté nejbližší open, poté poslední scored
       const withLive = leagueMatchdays.find((md) =>
         db.Matches.some((m) => m.matchday_id === md.matchday_id && m.match_state === 'live')
       );
       const locked = leagueMatchdays.find((md) => md.status === 'locked');
+      const open = leagueMatchdays.find((md) => md.status === 'open');
       const scored = leagueMatchdays.find((md) => md.status === 'scored');
       setSelectedMatchdayId(
         withLive?.matchday_id ??
           locked?.matchday_id ??
+          open?.matchday_id ??
           scored?.matchday_id ??
           leagueMatchdays[0]?.matchday_id ??
           ''
@@ -158,6 +175,25 @@ export const MatchesPage: React.FC<MatchesPageProps> = ({
       )}
 
       {/* Karty zápasů */}
+      {roundMatches.length === 0 && (
+        <div className="rounded-2xl border border-[#30363D] bg-[#161B22] p-6 text-center text-sm text-slate-300">
+          {nextHiddenMatchday ? (
+            <>
+              Nejbližší budoucí kolo (<strong className="text-white">{nextHiddenMatchday.code}</strong>) se
+              zobrazí {DEFAULT_ROUND_VISIBILITY_DAYS} dní před výkopem (od{' '}
+              <span className="text-[#00F2FE]">
+                {formatLocalDateTime(getVisibilityUnlockDateIso(nextHiddenMatchday.first_kickoff_at))}
+              </span>
+              ).
+            </>
+          ) : (
+            <>
+              Zatím nejsou načteny žádné zápasy pro vybranou ligu. Administrátor je může stáhnout v
+              záložce <strong className="text-[#00F2FE]">Admin → Sync API</strong>.
+            </>
+          )}
+        </div>
+      )}
       <div className="space-y-3">
         {roundMatches.map((match) => {
           const homeName = resolveTeamName(

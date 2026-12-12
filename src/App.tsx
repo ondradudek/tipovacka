@@ -12,6 +12,7 @@ import {
   adminCreateInviteLive,
   adminCreateLeagueLive,
   adminCreateMatchdayLive,
+  adminCreateMatchLive,
   adminOverrideMatchLive,
   adminToggleLeagueStatusLive,
   adminTriggerSyncLive,
@@ -826,11 +827,64 @@ export function App() {
     }
   };
 
-  const handleSyncExternalSchedule = async () => {
+  const handleCreateMatch = async (input: {
+    matchday_id: string;
+    home_team: string;
+    away_team: string;
+    kickoff_at: string;
+  }) => {
     if (apiConfig.mode === 'live' && sessionToken) {
-      await adminTriggerSyncLive(apiConfig.liveApiUrl, sessionToken);
+      await adminCreateMatchLive(apiConfig.liveApiUrl, sessionToken, input);
       await refreshLiveState();
       return;
+    }
+
+    const matchId = `m_man_${Date.now().toString(36)}`;
+    const newMatch = {
+      match_id: matchId,
+      matchday_id: input.matchday_id,
+      external_match_id: null,
+      kickoff_at: input.kickoff_at,
+      home_team: input.home_team,
+      away_team: input.away_team,
+      home_goals: null,
+      away_goals: null,
+      home_external_team_id: null,
+      away_external_team_id: null,
+      match_state: 'scheduled' as const,
+      manual_override: true,
+    };
+
+    setMockDb((prev) => ({
+      ...prev,
+      Matches: [...prev.Matches, newMatch],
+      Audit_Log: appendAudit(prev.Audit_Log, 'CREATE_MATCH', 'Matches', matchId, {}, newMatch),
+    }));
+  };
+
+  const handleSyncExternalSchedule = async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    if (apiConfig.mode === 'live' && sessionToken) {
+      const res = await adminTriggerSyncLive(apiConfig.liveApiUrl, sessionToken);
+      await refreshLiveState();
+      if (!res.ok) {
+        return {
+          ok: false,
+          message: res.error || 'Synchronizace s football-data.org selhala.',
+        };
+      }
+      const createdMds = res.created_matchdays ?? 0;
+      const createdMatches = res.created_matches ?? 0;
+      const updatedMatches = res.updated_matches ?? 0;
+      const skipped = res.skipped_historical_matchdays ?? 0;
+      return {
+        ok: true,
+        message: `Sync dokončen: +${createdMds} kol, +${createdMatches} nových zápasů, ${updatedMatches} aktualizováno${
+          skipped ? ` (přeskočeno ${skipped} historických kol)` : ''
+        }.`,
+      };
     }
 
     const nowIso = new Date().toISOString();
@@ -840,6 +894,7 @@ export function App() {
         md.status !== 'scored' ? { ...md, last_synced_at: nowIso } : md
       ),
     }));
+    return { ok: true, message: 'Mock synchronizace časů dokončena.' };
   };
 
   const handleTriggerRemindersPreview = (): string => {
@@ -916,6 +971,8 @@ export function App() {
           selectedLeagueId={selectedLeagueId}
           onSelectLeague={setSelectedLeagueId}
           onSavePredictions={handleSavePredictions}
+          onOpenAdmin={() => setActiveScreen('admin')}
+          onQuickSync={handleSyncExternalSchedule}
         />
       )}
 
@@ -969,6 +1026,7 @@ export function App() {
           onToggleLeagueStatus={(id, st) => void handleToggleLeagueStatus(id, st)}
           onCreateMatchday={(inp) => void handleCreateMatchday(inp)}
           onUpdateMatchday={(id, p) => void handleUpdateMatchday(id, p)}
+          onCreateMatch={handleCreateMatch}
           onOverrideMatch={(id, p) => void handleOverrideMatch(id, p)}
           onGenerateInvite={handleGenerateInvite}
           onCreatePlayer={handleCreatePlayer}
