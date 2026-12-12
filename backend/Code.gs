@@ -1224,11 +1224,17 @@ function syncCompetitions_(onlyActiveMatchdays) {
         });
         var firstKickMs = Math.min.apply(null, kickoffs);
         var deadlineMs = firstKickMs - 90 * 60 * 1000;
-        var initialStatus = allAlreadyFinished
-          ? 'scored'
-          : deadlineMs > Date.now()
-            ? 'open'
-            : 'locked';
+        var hasAnyFinished = activeInGroup.some(function (x) {
+          return mapFootballDataState_(x.status) === 'finished';
+        });
+        var isHistoricalPreLaunchRound =
+          firstKickMs < Date.now() - 14 * 24 * 60 * 60 * 1000 && hasAnyFinished;
+        var initialStatus =
+          allAlreadyFinished || isHistoricalPreLaunchRound
+            ? 'scored'
+            : deadlineMs > Date.now()
+              ? 'open'
+              : 'locked';
 
         // Načítáme celou sezónu (včetně již dohraných kol jako 'scored' bez zpětných penalizací)
         md = {

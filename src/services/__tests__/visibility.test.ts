@@ -4,8 +4,10 @@ import {
   getVisibilityUnlockDateIso,
   getVisibleMatchdays,
   isMatchdayVisibleToPlayer,
+  pickDefaultBettingMatchdayId,
+  pickDefaultMatchesMatchdayId,
 } from '../visibility';
-import type { Matchdays } from '../../types';
+import type { Matchdays, Matches } from '../../types';
 
 describe('visibility (postupné odkrývání kol 7 dní před výkopem)', () => {
   const nowMs = new Date('2026-12-12T12:00:00.000Z').getTime();
@@ -69,5 +71,38 @@ describe('visibility (postupné odkrývání kol 7 dní před výkopem)', () => 
     expect(getVisibilityUnlockDateIso(nextHidden!.first_kickoff_at, 7)).toBe(
       '2026-12-15T15:00:00.000Z'
     );
+  });
+
+  it('vybere hráčům jako první aktivní kolo (ne staré locked kolo s dohrávkou)', () => {
+    const staleLocked: Matchdays = {
+      matchday_id: 'md_old_locked',
+      league_id: 'pl_2026',
+      code: 'Kolo 8',
+      matchday_type: 'regular',
+      first_kickoff_at: '2026-10-10T14:00:00.000Z',
+      deadline_at: '2026-10-10T12:30:00.000Z',
+      status: 'locked',
+      last_synced_at: null,
+    };
+    const matches: Matches[] = [
+      {
+        match_id: 'm_old_resched',
+        matchday_id: 'md_old_locked',
+        external_match_id: null,
+        kickoff_at: '2027-01-15T19:45:00.000Z',
+        home_team: 'Arsenal',
+        away_team: 'Wolves',
+        home_goals: null,
+        away_goals: null,
+        home_external_team_id: '57',
+        away_external_team_id: '76',
+        match_state: 'scheduled',
+        manual_override: false,
+      },
+    ];
+
+    const list = [staleLocked, ...matchdays.slice(0, 2)];
+    expect(pickDefaultBettingMatchdayId(list, matches, nowMs)).toBe('md_soon');
+    expect(pickDefaultMatchesMatchdayId(list, matches, nowMs)).toBe('md_soon');
   });
 });

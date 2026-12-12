@@ -23,7 +23,9 @@ import {
   getNextUpcomingHiddenMatchday,
   getVisibilityUnlockDateIso,
   getVisibleMatchdays,
+  isActivelyPlayingLockedRound,
   loadPredictionDrafts,
+  pickDefaultBettingMatchdayId,
   resolveTeamName,
   savePredictionDrafts,
   type DraftMap,
@@ -96,25 +98,27 @@ export const BettingPage: React.FC<BettingPageProps> = ({
         return true;
       })
       .sort((a, b) => {
-        // Otevřená kola řadíme od nejbližšího výkopu, uzavřená/vyhodnocená od nejnovějšího
-        if (a.status === 'open' && b.status !== 'open') return -1;
-        if (a.status !== 'open' && b.status === 'open') return 1;
-        if (a.status === 'open' && b.status === 'open') {
+        const rank = (md: typeof a) => {
+          if (md.status === 'open') return 0;
+          if (isActivelyPlayingLockedRound(md, db.Matches, nowMs)) return 1;
+          if (md.status === 'locked') return 2;
+          return 3;
+        };
+        const rDiff = rank(a) - rank(b);
+        if (rDiff !== 0) return rDiff;
+        if (a.status === 'open') {
           return new Date(a.first_kickoff_at).getTime() - new Date(b.first_kickoff_at).getTime();
         }
         return new Date(b.first_kickoff_at).getTime() - new Date(a.first_kickoff_at).getTime();
       });
-  }, [visibleMatchdays, db.Round_Summary, filterMode]);
+  }, [visibleMatchdays, db.Matches, db.Round_Summary, filterMode, nowMs]);
 
   useEffect(() => {
     const stillValid = leagueMatchdays.some((m) => m.matchday_id === selectedMatchdayId);
     if (!stillValid) {
-      const openRounds = leagueMatchdays
-        .filter((m) => m.status === 'open')
-        .sort((a, b) => new Date(a.deadline_at).getTime() - new Date(b.deadline_at).getTime());
-      setSelectedMatchdayId(openRounds[0]?.matchday_id ?? leagueMatchdays[0]?.matchday_id ?? '');
+      setSelectedMatchdayId(pickDefaultBettingMatchdayId(leagueMatchdays, db.Matches, nowMs));
     }
-  }, [leagueMatchdays, selectedMatchdayId]);
+  }, [leagueMatchdays, selectedMatchdayId, db.Matches, nowMs]);
 
   const activeMatchday = leagueMatchdays.find((m) => m.matchday_id === selectedMatchdayId) ?? null;
 

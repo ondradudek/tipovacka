@@ -16,6 +16,8 @@ import {
   getNextUpcomingHiddenMatchday,
   getVisibilityUnlockDateIso,
   getVisibleMatchdays,
+  isActivelyPlayingLockedRound,
+  pickDefaultMatchesMatchdayId,
   resolveTeamName,
 } from '../services';
 import type { Players, TipovackaDatabase } from '../types';
@@ -35,16 +37,22 @@ export const MatchesPage: React.FC<MatchesPageProps> = ({
 }) => {
   const leagueMatchdays = useMemo(() => {
     const visible = getVisibleMatchdays(db.Matchdays, selectedLeagueId);
+    const nowMs = Date.now();
     return visible.sort((a, b) => {
-      const rank = (s: string) => (s === 'locked' ? 0 : s === 'open' ? 1 : 2);
-      const rDiff = rank(a.status) - rank(b.status);
+      const rank = (md: typeof a) => {
+        if (isActivelyPlayingLockedRound(md, db.Matches, nowMs)) return 0;
+        if (md.status === 'open') return 1;
+        if (md.status === 'locked') return 2;
+        return 3;
+      };
+      const rDiff = rank(a) - rank(b);
       if (rDiff !== 0) return rDiff;
       if (a.status === 'open') {
         return new Date(a.first_kickoff_at).getTime() - new Date(b.first_kickoff_at).getTime();
       }
       return new Date(b.first_kickoff_at).getTime() - new Date(a.first_kickoff_at).getTime();
     });
-  }, [db.Matchdays, selectedLeagueId]);
+  }, [db.Matchdays, db.Matches, selectedLeagueId]);
 
   const nextHiddenMatchday = useMemo(() => {
     return getNextUpcomingHiddenMatchday(db.Matchdays, selectedLeagueId);
@@ -56,21 +64,7 @@ export const MatchesPage: React.FC<MatchesPageProps> = ({
   useEffect(() => {
     const valid = leagueMatchdays.some((m) => m.matchday_id === selectedMatchdayId);
     if (!valid) {
-      // Upřednostníme uzamčené kolo s LIVE zápasy, poté locked, poté nejbližší open, poté poslední scored
-      const withLive = leagueMatchdays.find((md) =>
-        db.Matches.some((m) => m.matchday_id === md.matchday_id && m.match_state === 'live')
-      );
-      const locked = leagueMatchdays.find((md) => md.status === 'locked');
-      const open = leagueMatchdays.find((md) => md.status === 'open');
-      const scored = leagueMatchdays.find((md) => md.status === 'scored');
-      setSelectedMatchdayId(
-        withLive?.matchday_id ??
-          locked?.matchday_id ??
-          open?.matchday_id ??
-          scored?.matchday_id ??
-          leagueMatchdays[0]?.matchday_id ??
-          ''
-      );
+      setSelectedMatchdayId(pickDefaultMatchesMatchdayId(leagueMatchdays, db.Matches));
     }
   }, [leagueMatchdays, selectedMatchdayId, db.Matches]);
 

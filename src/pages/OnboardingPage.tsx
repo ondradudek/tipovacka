@@ -351,9 +351,20 @@ export const OnboardingPage: React.FC<OnboardingPageProps> = ({
         </div>
 
         {claimedSuccess && (
-          <div className="flex items-start gap-2 rounded-xl border border-[#00E676]/40 bg-[#00E676]/15 p-3 text-xs font-semibold text-[#00E676]">
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{claimedSuccess}</span>
+          <div className="space-y-2.5 rounded-xl border border-[#00E676]/40 bg-[#00E676]/15 p-3 text-xs font-semibold text-[#00E676]">
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{claimedSuccess}</span>
+            </div>
+            {onGoToBetting && (
+              <button
+                type="button"
+                onClick={onGoToBetting}
+                className="inline-flex min-h-[42px] w-full items-center justify-center rounded-xl bg-[#00E676] px-4 py-2 text-xs font-extrabold text-[#0B0E14]"
+              >
+                Otevřít aktivní kolo →
+              </button>
+            )}
           </div>
         )}
 
